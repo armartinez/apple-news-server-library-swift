@@ -330,7 +330,7 @@ public actor AppleNewsServerAPIClient: Sendable {
     ///- Parameter channelId: The channel identifier
     ///- Returns: List of sections or error
     ///[List Sections](https://developer.apple.com/documentation/apple_news/list_sections)
-    public func listSections(channelId: String) async -> APIResult<SectionsResponse> {
+    public func listSections(channelId: String) async -> APIResult<SectionListResponse> {
         let request: String? = nil
         return await makeRequestWithResponseBody(path: "/channels/" + channelId + "/sections", method: .GET, queryParameters: [:], body: request)
     }

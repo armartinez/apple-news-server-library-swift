@@ -10,7 +10,6 @@ import Foundation
 /// Response containing multiple articles
 public struct ArticleResponse: Codable, Sendable {
     public let article: Article
-    public let links: ArticleLinksResponse?
     public let meta: Meta?
     public let metadata: CreateArticleMetadata?
     
@@ -25,7 +24,6 @@ public struct ArticleResponse: Codable, Sendable {
         metadata: CreateArticleMetadata? = nil
     ) {
         self.article = article
-        self.links = links
         self.meta = meta
         self.metadata = metadata
     }
@@ -35,7 +33,6 @@ public struct ArticleResponse: Codable, Sendable {
         let dataDecoder = try container.superDecoder(forKey: .data)
         
         self.article = try Article(from: dataDecoder)
-        self.links = try? ArticleLinksResponse(from: dataDecoder)
         self.meta = try? Meta(from: dataDecoder)
         self.metadata = try? CreateArticleMetadata(from: dataDecoder)
     }
@@ -46,7 +43,6 @@ public struct ArticleResponse: Codable, Sendable {
         let dataEncoder = container.superEncoder(forKey: .data)
         
         try article.encode(to: dataEncoder)
-        try links?.encode(to: dataEncoder)
         try meta?.encode(to: dataEncoder)
         try metadata?.encode(to: dataEncoder)
     }
