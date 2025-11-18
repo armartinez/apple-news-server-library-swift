@@ -10,31 +10,24 @@ import Foundation
 /// Response containing multiple channels
 public struct ChannelResponse: Codable, Sendable {
     public let channel: Channel
-    public let links: ChannelLinks?
 
     enum CodingKeys: CodingKey {
         case data
     }
     
-    public init(channel: Channel, links: ChannelLinks? = nil) {
+    public init(channel: Channel) {
         self.channel = channel
-        self.links = links
     }
     
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let dataDecoder = try container.superDecoder(forKey: .data)
+        let decoder = try decoder.container(keyedBy: CodingKeys.self)
         
-        self.channel = try Channel(from: dataDecoder)
-        self.links = try? ChannelLinks(from: dataDecoder)
+        self.channel = try decoder.decode(Channel.self, forKey: .data)
     }
     
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         
-        let dataEncoder = container.superEncoder(forKey: .data)
-        
-        try channel.encode(to: dataEncoder)
-        try links?.encode(to: dataEncoder)
+        try container.encode(self.channel, forKey: .data)
     }
 }
