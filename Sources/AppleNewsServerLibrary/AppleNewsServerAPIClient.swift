@@ -102,7 +102,7 @@ public actor AppleNewsServerAPIClient: Sendable {
                     contentType = ct
                 }
                 requestBody = data
-                urlRequest.body = .bytes(.init(data: data))
+                urlRequest.body = .bytes(.init(bytes: data))
                 urlRequest.headers.add(name: "Content-Type", value: contentType)
             } else {
                 requestBody = nil
@@ -121,10 +121,8 @@ public actor AppleNewsServerAPIClient: Sendable {
             urlRequest.method = method
             
             let response = try await executeRequest(urlRequest, requestBody)
-            var body = try await response.body.collect(upTo: 1024 * 1024)
-            guard let data = body.readData(length: body.readableBytes) else {
-                throw APIFetchError()
-            }
+            let body = try await response.body.collect(upTo: 1024 * 1024)
+            let data = Data(buffer: body)
             if response.status.code >= 200 && response.status.code < 300 {
                 return APIResult.success(response: data)
             } else if let decodedBody = try? getJsonDecoder().decode(ErrorPayload.self, from: data), let errorCode = decodedBody.errorCode, let errorMessage = decodedBody.errorMessage {
