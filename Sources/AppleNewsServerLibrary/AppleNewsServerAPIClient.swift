@@ -122,7 +122,7 @@ public actor AppleNewsServerAPIClient: Sendable {
             
             let response = try await executeRequest(urlRequest, requestBody)
             let body = try await response.body.collect(upTo: 1024 * 1024)
-            let data = Data(buffer: body)
+            let data = Data(body.readableBytesView)
             if response.status.code >= 200 && response.status.code < 300 {
                 return APIResult.success(response: data)
             } else if let decodedBody = try? getJsonDecoder().decode(ErrorPayload.self, from: data), let errorCode = decodedBody.errorCode, let errorMessage = decodedBody.errorMessage {
