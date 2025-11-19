@@ -6,7 +6,7 @@
 //
 
 import Foundation
-import CommonCrypto
+import Crypto
 import AsyncHTTPClient
 import NIOHTTP1
 
@@ -210,10 +210,7 @@ public actor AppleNewsServerAPIClient: Sendable {
     }
     
     private func sha256Hash(data: Data) -> String {
-        var hash = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-        data.withUnsafeBytes {
-            _ = CC_SHA256($0.baseAddress, CC_LONG(data.count), &hash)
-        }
+        let hash = SHA256.hash(data: data)
         return hash.map { String(format: "%02x", $0) }.joined()
     }
     
@@ -223,17 +220,10 @@ public actor AppleNewsServerAPIClient: Sendable {
             return ""
         }
         
-        var hash = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-        keyData.withUnsafeBytes { keyBytes in
-            messageData.withUnsafeBytes { messageBytes in
-                CCHmac(CCHmacAlgorithm(kCCHmacAlgSHA256),
-                       keyBytes.baseAddress, keyData.count,
-                       messageBytes.baseAddress, messageData.count,
-                       &hash)
-            }
-        }
+        let symmetricKey = SymmetricKey(data: keyData)
+        let authenticationCode = HMAC<SHA256>.authenticationCode(for: messageData, using: symmetricKey)
         
-        return Data(hash).base64EncodedString()
+        return Data(authenticationCode).base64EncodedString()
     }
     
     // MARK: - Apple News API Methods
