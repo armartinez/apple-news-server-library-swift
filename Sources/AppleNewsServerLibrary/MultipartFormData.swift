@@ -46,7 +46,7 @@ struct MultipartFormData: Sendable {
 
     func encoded() -> Data {
         var body = Data()
-        
+
         for part in parts {
             var disposition = "form-data; name=\"\(part.name)\""
             if let fileName = part.fileName {
@@ -58,9 +58,9 @@ struct MultipartFormData: Sendable {
             body.append(part.data)
             body.append(Data("\r\n".utf8))
         }
-        
+
         body.append(Data("--\(boundary)--\r\n".utf8))
-        
+
         return body
     }
 }
