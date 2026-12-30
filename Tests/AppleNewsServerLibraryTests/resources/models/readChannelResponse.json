@@ -1,0 +1,18 @@
+{
+    "data": {
+        "id": "4b3e4c5f-1a2b-4c3d-8e9f-0a1b2c3d4e5f",
+        "type": "channel",
+        "createdAt": "2025-11-05T10:00:00Z",
+        "modifiedAt": "2025-11-06T11:30:00Z",
+        "name": "Example Channel",
+        "website": "https://example.com",
+        "shareUrl": "https://apple.news/TExampleChannel",
+        "links": {
+            "self": "https://news-api.apple.com/channels/4b3e4c5f-1a2b-4c3d-8e9f-0a1b2c3d4e5f",
+            "defaultSection": "https://news-api.apple.com/sections/9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+        },
+        "fonts": [
+            "ExampleSans-Regular"
+        ]
+    }
+}

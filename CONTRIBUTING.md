@@ -30,6 +30,14 @@ You may add README/diagrams to the components, or improve the existing docs. For
 For minor changes (like small bug fixes or typo correction), feel free to open up a PR directly.
 For new features or major changes, we encourage you to create a Github issue first, and get agreement before starting on the implementation. This is to save you time in case there's duplicate effort or unforeseen risk.
 
+## AI Contribution Guidelines
+
+We welcome thoughtful use of AI tools in your contributions to this repository. We ask that you adhere to these rules in order to preserve the project's integrity, clarity, and quality, and to respect maintainer bandwidth:
+
+- You should be able to explain and justify every line of code or documentation that was generated or assisted by AI. Your submission should reflect your own understanding and intent.
+- Use AI to augment, not totally replace, your reasoning or familiarity, especially for non-trivial parts of the system.
+- Avoid dumping AI-generated walls of text that you cannot explain. Low-effort, unexplained submissions will be deprioritized to protect maintainer bandwidth.
+
 ## Project Licensing
 
 All contributions (including Pull Requests) to this project are provided under the terms of the project’s [LICENSE](LICENSE.txt)
