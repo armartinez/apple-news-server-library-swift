@@ -1,0 +1,18 @@
+{
+    "errors": [
+        {
+            "code": "WRONG_REVISION",
+            "status": 409,
+            "keyPath": [
+                "data",
+                "revision"
+            ],
+            "value": "AAAAAAAAAAAAAAAAAAAAAA==",
+            "message": "The revision specified does not match the current revision."
+        },
+        {
+            "code": "SOMETHING_NEW",
+            "status": 409
+        }
+    ]
+}

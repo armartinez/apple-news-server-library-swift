@@ -1,6 +1,6 @@
 //
 //  AnyCodable.swift
-//  AppleNewsLibrary
+//  AppleNewsServerLibrary
 //
 //  Created by Axel Martinez on 12/11/25.
 //
@@ -10,10 +10,10 @@ import Foundation
 // Helper to decode [String: Any] dictionaries
 struct AnyCodable: Codable {
     let value: Any
-    
+
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        
+
         if let dict = try? container.decode([String: AnyCodable].self) {
             self.value = dict.mapValues { $0.value }
         } else if let array = try? container.decode([AnyCodable].self) {
@@ -28,10 +28,10 @@ struct AnyCodable: Codable {
             self.value = NSNull()
         }
     }
-    
+
     func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
-        
+
         if let dict = value as? [String: Any] {
             try container.encode(dict.mapValues { AnyCodable(value: $0) })
         } else if let array = value as? [Any] {
@@ -48,7 +48,7 @@ struct AnyCodable: Codable {
             try container.encodeNil()
         }
     }
-    
+
     init(value: Any) {
         self.value = value
     }

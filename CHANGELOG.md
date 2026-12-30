@@ -1,0 +1,40 @@
+# Changelog
+
+## Version 0.1.0
+- Support the Apple News API endpoints for channels, articles and sections
+- Support the Read Channel Quota Information endpoint with readChannelQuotaInformation, and the Search Articles in a Section endpoint with searchArticlesInSection
+- Align the models, the client, the tests and the repository layout with the project conventions
+  - Model properties are `var` instead of `let`, and the models are `Hashable`
+  - Article.state, accessLevel and maturityRating, and the accessLevel and maturityRating of CreateArticleMetadata and UpdateArticleMetadata, are backed by raw string values, so values the library doesn't know still decode; Article.state is now optional, which is a breaking change
+  - Error is renamed to ErrorDetail, so it no longer shadows Swift.Error, which is a breaking change
+  - APIResult.failure carries an APIFailure that includes the response headers, which is a breaking change
+  - UpdateArticleMetadata now encodes maturityRating, accessLevel and links
+  - The client uses the shared HTTPClient, and the user agent is apple-news-server-library/swift/1.0.0
+  - iOS is no longer a supported platform, which is a breaking change
+- Fix request signing: the API secret is Base64-decoded, and the signature covers the request's Content-Type and full body instead of a hash of the body with a fixed Content-Type
+  - AppleNewsServerAPIClient.init throws ConfigurationError.invalidConfiguration when the API secret isn't Base64-encoded, which is a breaking change
+- Parse the Apple News API error responses
+  - APIError has one case per documented error code, and APIFailure.rawApiError is a String, which is a breaking change
+  - APIFailure.errors has every error in the response
+  - ErrorDetail.code is an APIError backed by rawCode, and keyPath decodes from the keyPath field, which is a breaking change
+- Send Create an Article and Update an Article requests as multipart/form-data, with the metadata wrapped in a data key
+  - createArticle takes optional CreateArticleMetadata
+  - updateArticle takes UpdateArticleMetadata, whose revision is required, and an optional document, instead of a revision query parameter, which is a breaking change
+- Replace promoteArticle with promoteArticlesInSection(sectionId:promoteArticleRequest:), which calls Promote Articles in a Section and returns PromoteArticleResponse, which is a breaking change
+- Align the models with the documentation, which is a breaking change
+  - Throttling.estimatedDelayInSecondsinteger is renamed to estimatedDelayInSeconds
+  - Article.State has the documented cases: processing, live, processingUpdate, takenDown, failedProcessing, failedProcessingUpdate and duplicate
+  - Article.isHidden and isPaid are optional, because search results don't include them
+  - Channel.fonts is a list
+  - ArticleResponse.meta is read from data.meta, and the unused links parameter of its initializer is removed
+  - ArticleUpdateLinks is renamed to ArticleLinksRequest
+  - SearchMeta.nextPageToken is an optional String, SearchResponse.meta and SearchResponseLinks.next are optional, and SearchMeta.init(total:) is replaced by init(nextPageToken:)
+- Add the pageSize, pageToken and sortDirection parameters to searchArticlesInChannel and searchArticlesInSection, so results can be paged and sorted
+- Upload the files a document references with bundle:// URLs, with the resources parameter of createArticle and updateArticle
+- Add APIFailure.retryAfter, read from the Retry-After header of a response with status 429
+- Name the client methods after the titles of the endpoints' documentation, which is a breaking change
+  - readChannel is renamed to readChannelInformation, readArticle to readArticleInformation, readSection to readSectionInformation and listSections to listAllSections
+  - searchArticles(channelId:) is renamed to searchArticlesInChannel
+- Percent-encode the identifiers in request paths, and reject identifiers that are empty, . or .., without sending the request
+- Percent-encode + in query parameters, so a pageToken that contains + is sent unchanged
+- Add Article.accessoryText and warnings, and the accessoryText and targetTerritoryCountryCodes of CreateArticleMetadata and UpdateArticleMetadata

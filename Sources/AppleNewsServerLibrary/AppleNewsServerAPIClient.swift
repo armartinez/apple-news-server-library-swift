@@ -1,13 +1,14 @@
 //
-//  AppleNewsAPIClient.swift
-//  articles-library-swift
+//  AppleNewsServerAPIClient.swift
+//  AppleNewsServerLibrary
 //
 //  Created by Axel Martinez on 13/11/25.
 //
 
-import Foundation
-import Crypto
 import AsyncHTTPClient
+import Crypto
+import Foundation
+import NIOFoundationCompat
 import NIOHTTP1
 
 public actor AppleNewsServerAPIClient: Sendable {
@@ -16,135 +17,158 @@ public actor AppleNewsServerAPIClient: Sendable {
         /// Invalid configuration for Apple News API Client
         case invalidConfiguration
     }
-    
-    private static let userAgent = "apple-news-library/swift/1.0.0"
+
+    private static let userAgent = "apple-news-server-library/swift/1.0.0"
     private static let productionUrl = "https://news-api.apple.com"
-    
+
     private let apiKey: String
-    private let apiSecret: String
+    private let signingKey: SymmetricKey
     private let url: String
-    private let client: HTTPClient
+    private let client: HTTPClient = .shared
     // For testing purposes
     private var executeRequestOverride: (@Sendable (HTTPClientRequest, Data?) async throws -> HTTPClientResponse)?
 
     ///Create an Apple News API client
     ///
-    ///- Parameter apiKey: Your API key from Apple News Publisher
-    ///- Parameter apiSecret: Your API secret from Apple News Publisher
+    ///- Parameters:
+    ///  - apiKey: The identifier of your API key from News Publisher
+    ///  - apiSecret: The Base64-encoded secret of your API key from News Publisher
+    ///- Throws: ``ConfigurationError/invalidConfiguration`` when the API key is empty, or the API secret is empty or isn't Base64-encoded
     public init(apiKey: String, apiSecret: String) throws {
-        guard !apiKey.isEmpty, !apiSecret.isEmpty else {
+        guard !apiKey.isEmpty, let secret = Data(base64Encoded: apiSecret), !secret.isEmpty else {
             throw ConfigurationError.invalidConfiguration
         }
+
         self.apiKey = apiKey
-        self.apiSecret = apiSecret
+        self.signingKey = SymmetricKey(data: secret)
         self.url = AppleNewsServerAPIClient.productionUrl
         self.executeRequestOverride = nil
-        self.client = .init()
-    }
-    
-    deinit {
-        try? self.client.syncShutdown()
     }
 
     // Test helper method to set request override
-    internal func setExecuteRequestOverride(_ override: @escaping @Sendable (HTTPClientRequest, Data?) async throws -> HTTPClientResponse) {
+    func setExecuteRequestOverride(_ override: @escaping @Sendable (HTTPClientRequest, Data?) async throws -> HTTPClientResponse) {
         self.executeRequestOverride = override
     }
-    
+
     private enum RequestBody {
         case encodable(any Encodable)
         case raw(Data, contentType: String)
     }
 
-    private func makeRequest<T: Encodable>(path: String, method: HTTPMethod, queryParameters: [String: [String]], body: T?) async -> APIResult<Data> {
-        if let b = body {
-            return await makeRequest(path: path, method: method, queryParameters: queryParameters, body: .encodable(b))
-        } else {
+    private func makeRequest<T: Encodable>(path: RequestPath, method: HTTPMethod, queryParameters: [String: [String]], body: T?) async -> APIResult<Data> {
+        guard let b = body else {
             return await makeRequest(path: path, method: method, queryParameters: queryParameters, body: nil)
         }
+        return await makeRequest(path: path, method: method, queryParameters: queryParameters, body: .encodable(b))
     }
 
-    private func makeRequest(path: String, method: HTTPMethod, queryParameters: [String: [String]], body: Data, contentType: String) async -> APIResult<Data> {
-        return await makeRequest(path: path, method: method, queryParameters: queryParameters, body: .raw(body, contentType: contentType))
+    private func makeRequest(path: RequestPath, method: HTTPMethod, queryParameters: [String: [String]], body: Data, contentType: String) async -> APIResult<Data> {
+        await makeRequest(path: path, method: method, queryParameters: queryParameters, body: .raw(body, contentType: contentType))
     }
 
-    private func makeRequest(path: String, method: HTTPMethod, queryParameters: [String: [String]], body: RequestBody?) async -> APIResult<Data> {
+    private func makeRequest(path: RequestPath, method: HTTPMethod, queryParameters: [String: [String]], body: RequestBody?) async -> APIResult<Data> {
         do {
             var queryItems: [URLQueryItem] = []
+
             for (parameter, values) in queryParameters {
                 for val in values {
                     queryItems.append(URLQueryItem(name: parameter, value: val))
                 }
             }
+
+            guard path.isValid else {
+                return APIResult.failure(APIFailure(statusCode: nil, rawApiError: nil, apiError: nil, errorMessage: nil, errors: [], causedBy: nil, headers: [:]))
+            }
+
             var urlComponents = URLComponents(string: self.url)
-            urlComponents?.path = path
+            urlComponents?.percentEncodedPath = path.value
+
             if !queryItems.isEmpty {
                 urlComponents?.queryItems = queryItems
+                // URLComponents leaves "+" as is, but servers read it as a space.
+                let percentEncodedQuery = urlComponents?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+                urlComponents?.percentEncodedQuery = percentEncodedQuery
             }
-            
+
             guard let url = urlComponents?.url else {
-                return APIResult.failure(statusCode: nil, rawApiError: nil, apiError: nil, errorMessage: nil, causedBy: nil)
+                return APIResult.failure(APIFailure(statusCode: nil, rawApiError: nil, apiError: nil, errorMessage: nil, errors: [], causedBy: nil, headers: [:]))
             }
-            
+
             var urlRequest = HTTPClientRequest(url: url.absoluteString)
-            
+
+            // The body comes first, because the Authorization header signs it.
             let requestBody: Data?
-            if let b = body {
-                let data: Data
-                let contentType: String
-                switch b {
-                case .encodable(let encodable):
-                    let jsonEncoder = getJsonEncoder()
-                    data = try jsonEncoder.encode(encodable)
-                    contentType = "application/json"
-                case .raw(let rawData, let ct):
-                    data = rawData
-                    contentType = ct
-                }
-                requestBody = data
-                urlRequest.body = .bytes(.init(bytes: data))
-                urlRequest.headers.add(name: "Content-Type", value: contentType)
-            } else {
+            let contentType: String?
+
+            switch body {
+            case .encodable(let encodable):
+                requestBody = try getJsonEncoder().encode(encodable)
+                contentType = "application/json"
+            case .raw(let rawData, let rawContentType):
+                requestBody = rawData
+                contentType = rawContentType
+            case nil:
                 requestBody = nil
+                contentType = nil
             }
-            
-            // Generate authorization header for Apple News API
-            let authHeader = try generateAuthorizationHeader(
-                method: method.rawValue,
-                url: url.absoluteString,
-                body: requestBody
-            )
-            
+
+            let authorization = makeAuthorizationHeader(method: method, url: url.absoluteString, contentType: contentType, body: requestBody, date: Date())
             urlRequest.headers.add(name: "User-Agent", value: AppleNewsServerAPIClient.userAgent)
-            urlRequest.headers.add(name: "Authorization", value: authHeader)
+            urlRequest.headers.add(name: "Authorization", value: authorization)
             urlRequest.headers.add(name: "Accept", value: "application/json")
             urlRequest.method = method
-            
+
+            if let requestBody, let contentType {
+                urlRequest.body = .bytes(.init(data: requestBody))
+                urlRequest.headers.add(name: "Content-Type", value: contentType)
+            }
+
             let response = try await executeRequest(urlRequest, requestBody)
-            let body = try await response.body.collect(upTo: 1024 * 1024)
-            let data = Data(body.readableBytesView)
+            let responseHeaders = APIFailure.normalizeHeaders(response.headers)
+            var body = try await response.body.collect(upTo: 1024 * 1024)
+
+            guard let data = body.readData(length: body.readableBytes) else {
+                throw APIFetchError(headers: responseHeaders)
+            }
             if response.status.code >= 200 && response.status.code < 300 {
                 return APIResult.success(response: data)
-            } else if let decodedBody = try? getJsonDecoder().decode(ErrorPayload.self, from: data), let errorCode = decodedBody.errorCode, let errorMessage = decodedBody.errorMessage {
-                return APIResult.failure(statusCode: Int(response.status.code), rawApiError: errorCode, apiError: APIError.init(rawValue: errorCode), errorMessage: errorMessage, causedBy: nil)
+            } else if let errorResponse = try? getJsonDecoder().decode(ErrorResponse.self, from: data), let firstError = errorResponse.errors.first {
+                return APIResult.failure(
+                    APIFailure(
+                        statusCode: Int(response.status.code), rawApiError: firstError.rawCode, apiError: firstError.code, errorMessage: firstError.message,
+                        errors: errorResponse.errors, causedBy: nil, headers: responseHeaders))
             } else {
-                return APIResult.failure(statusCode: Int(response.status.code), rawApiError: nil, apiError: nil, errorMessage: nil, causedBy: nil)
+                return APIResult.failure(
+                    APIFailure(statusCode: Int(response.status.code), rawApiError: nil, apiError: nil, errorMessage: nil, errors: [], causedBy: nil, headers: responseHeaders))
             }
         } catch (let error) {
-            return APIResult.failure(statusCode: nil, rawApiError: nil, apiError: nil, errorMessage: nil, causedBy: error)
+            let responseHeaders = (error as? APIFetchError)?.headers ?? [:]
+            return APIResult.failure(APIFailure(statusCode: nil, rawApiError: nil, apiError: nil, errorMessage: nil, errors: [], causedBy: error, headers: responseHeaders))
         }
     }
-    
+
     // requestBody passed for testing purposes
-    internal func executeRequest(_ urlRequest: HTTPClientRequest, _ requestBody: Data?) async throws -> HTTPClientResponse {
+    func executeRequest(_ urlRequest: HTTPClientRequest, _ requestBody: Data?) async throws -> HTTPClientResponse {
         if let override = executeRequestOverride {
             return try await override(urlRequest, requestBody)
         }
         return try await self.client.execute(urlRequest, timeout: .seconds(30))
     }
-    
-    private func makeRequestWithResponseBody<T: Encodable, R: Decodable>(path: String, method: HTTPMethod, queryParameters: [String: [String]], body: T?) async -> APIResult<R> {
+
+    private func makeRequestWithResponseBody<T: Encodable, R: Decodable>(path: RequestPath, method: HTTPMethod, queryParameters: [String: [String]], body: T?) async -> APIResult<R>
+    {
         let response = await makeRequest(path: path, method: method, queryParameters: queryParameters, body: body)
+        return decodeResponseBody(response)
+    }
+
+    private func makeRequestWithResponseBody<R: Decodable>(path: RequestPath, method: HTTPMethod, queryParameters: [String: [String]], body: Data, contentType: String) async
+        -> APIResult<R>
+    {
+        let response = await makeRequest(path: path, method: method, queryParameters: queryParameters, body: body, contentType: contentType)
+        return decodeResponseBody(response)
+    }
+
+    private func decodeResponseBody<R: Decodable>(_ response: APIResult<Data>) -> APIResult<R> {
         switch response {
         case .success(let data):
             let decoder = getJsonDecoder()
@@ -152,246 +176,248 @@ public actor AppleNewsServerAPIClient: Sendable {
                 let decodedBody = try decoder.decode(R.self, from: data)
                 return APIResult.success(response: decodedBody)
             } catch (let error) {
-                return APIResult.failure(statusCode: nil, rawApiError: nil, apiError: nil, errorMessage: nil, causedBy: error)
+                return APIResult.failure(APIFailure(statusCode: nil, rawApiError: nil, apiError: nil, errorMessage: nil, errors: [], causedBy: error, headers: [:]))
             }
-        case .failure(let statusCode, let rawApiError, let apiError, let errorMessage, let error):
-            return APIResult.failure(statusCode: statusCode, rawApiError: rawApiError, apiError: apiError, errorMessage: errorMessage, causedBy: error)
+        case .failure(let failure):
+            return APIResult.failure(failure)
         }
     }
-    
-    private func makeRequestWithoutResponseBody<T: Encodable>(path: String, method: HTTPMethod, queryParameters: [String: [String]], body: T?) async -> APIResult<Void> {
+
+    private func makeRequestWithoutResponseBody<T: Encodable>(
+        path: RequestPath,
+        method: HTTPMethod,
+        queryParameters: [String: [String]],
+        body: T?
+    ) async -> APIResult<Void> {
         let response = await makeRequest(path: path, method: method, queryParameters: queryParameters, body: body)
+
         switch response {
-            case .success:
-                return APIResult.success(response: ())
-            case .failure(let statusCode, let rawApiError, let apiError, let errorMessage, let causedBy):
-                return APIResult.failure(statusCode: statusCode, rawApiError: rawApiError, apiError: apiError, errorMessage: errorMessage, causedBy: causedBy)
+        case .success:
+            return APIResult.success(response: ())
+        case .failure(let failure):
+            return APIResult.failure(failure)
         }
     }
 
-    private func makeRequestWithoutResponseBody(path: String, method: HTTPMethod, queryParameters: [String: [String]], body: Data, contentType: String) async -> APIResult<Void> {
-        let response = await makeRequest(path: path, method: method, queryParameters: queryParameters, body: body, contentType: contentType)
-        switch response {
-            case .success:
-                return APIResult.success(response: ())
-            case .failure(let statusCode, let rawApiError, let apiError, let errorMessage, let causedBy):
-                return APIResult.failure(statusCode: statusCode, rawApiError: rawApiError, apiError: apiError, errorMessage: errorMessage, causedBy: causedBy)
-        }
-    }
+    // Builds the HHMAC Authorization header. The canonical request is the byte-wise concatenation of the method,
+    // the full URL and the date, followed by the Content-Type and the full body when the request has a body.
+    // It's signed with HMAC SHA-256, using the Base64-decoded API secret as the key.
+    func makeAuthorizationHeader(method: HTTPMethod, url: String, contentType: String?, body: Data?, date: Date) -> String {
+        let dateString = ISO8601DateFormatter().string(from: date)
+        var canonicalRequest = Data((method.rawValue + url + dateString).utf8)
 
-    private func generateAuthorizationHeader(method: String, url: String, body: Data?) throws -> String {
-        let date = Date()
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZZZZZ"
-        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
-        dateFormatter.timeZone = TimeZone(identifier: "UTC")
-        let dateString = dateFormatter.string(from: date)
-        
-        // Canonical request construction
-        var canonicalRequest = "\(method)\(url)\(dateString)"
-        
-        // Add content type and body hash if body exists
-        if let bodyData = body {
-            let contentType = "application/json"
-            canonicalRequest += contentType
-            
-            // Calculate body hash
-            let bodyHash = sha256Hash(data: bodyData)
-            canonicalRequest += bodyHash
+        if let contentType, let body {
+            canonicalRequest.append(Data(contentType.utf8))
+            canonicalRequest.append(body)
         }
-        
-        // Create signature
-        let signature = hmacSha256(key: apiSecret, message: canonicalRequest)
-        
-        // Return authorization header
+
+        let signature = Data(HMAC<SHA256>.authenticationCode(for: canonicalRequest, using: signingKey)).base64EncodedString()
         return "HHMAC; key=\(apiKey); signature=\(signature); date=\(dateString)"
     }
-    
-    private func sha256Hash(data: Data) -> String {
-        let hash = SHA256.hash(data: data)
-        return hash.map { String(format: "%02x", $0) }.joined()
-    }
-    
-    private func hmacSha256(key: String, message: String) -> String {
-        guard let keyData = key.data(using: .utf8),
-              let messageData = message.data(using: .utf8) else {
-            return ""
+
+    // The query parameters that both search endpoints take.
+    private func makeSearchQueryParameters(fromDate: Date?, toDate: Date?, pageSize: Int?, pageToken: String?, sortDirection: SortDirection?) -> [String: [String]] {
+        var queryParams: [String: [String]] = [:]
+        let dateFormatter = ISO8601DateFormatter()
+
+        if let fromDate {
+            queryParams["fromDate"] = [dateFormatter.string(from: fromDate)]
         }
-        
-        let symmetricKey = SymmetricKey(data: keyData)
-        let authenticationCode = HMAC<SHA256>.authenticationCode(for: messageData, using: symmetricKey)
-        
-        return Data(authenticationCode).base64EncodedString()
+
+        if let toDate {
+            queryParams["toDate"] = [dateFormatter.string(from: toDate)]
+        }
+
+        if let pageSize {
+            queryParams["pageSize"] = [String(pageSize)]
+        }
+
+        if let pageToken {
+            queryParams["pageToken"] = [pageToken]
+        }
+
+        if let sortDirection {
+            queryParams["sortDir"] = [sortDirection.rawValue]
+        }
+
+        return queryParams
     }
-    
-    // MARK: - Apple News API Methods
-    
+
     ///Read channel information
     ///
     ///- Parameter channelId: The channel identifier
     ///- Returns: Channel information or error
-    ///[Read Channel Information](https://developer.apple.com/documentation/apple_news/read_channel_information)
-    public func readChannel(channelId: String) async -> APIResult<ChannelResponse> {
+    ///[Read Channel Information](https://developer.apple.com/documentation/applenewsapi/get-channels-_channelid_)
+    public func readChannelInformation(channelId: String) async -> APIResult<ChannelResponse> {
         let request: String? = nil
-        return await makeRequestWithResponseBody(path: "/channels/" + channelId, method: .GET, queryParameters: [:], body: request)
+
+        return await makeRequestWithResponseBody(path: "/channels/\(channelId)", method: .GET, queryParameters: [:], body: request)
     }
-    
-    ///Create an article
+
+    ///Read channel quota information
+    ///
+    ///Returns the channel’s remaining quota for create and update requests, the queue size, and the estimated wait time.
     ///
     ///- Parameter channelId: The channel identifier
-    ///- Parameter article: The article metadata and content
-    ///- Returns: The created article information or error
-    ///[Create an Article](https://developer.apple.com/documentation/apple_news/create_an_article)
-    public func createArticle(channelId: String, article: Data) async -> APIResult<ArticleResponse> {
-        return await makeRequestWithResponseBody(path: "/channels/" + channelId + "/articles", method: .POST, queryParameters: [:], body: article)
+    ///- Returns: Quota information or error
+    ///[Read Channel Quota Information](https://developer.apple.com/documentation/applenewsapi/get-channels-_channelid_-quota)
+    public func readChannelQuotaInformation(channelId: String) async -> APIResult<Throttling> {
+        let request: String? = nil
+
+        return await makeRequestWithResponseBody(path: "/channels/\(channelId)/quota", method: .GET, queryParameters: [:], body: request)
     }
-    
+
+    ///Create an article
+    ///
+    ///- Parameters:
+    ///  - channelId: The channel identifier
+    ///  - article: The Apple News Format document of the article, sent as `article.json`
+    ///  - metadata: The optional metadata of the article
+    ///  - resources: The files the document references with `bundle://` URLs, such as images and fonts
+    ///- Returns: The created article information or error
+    ///[Create an Article](https://developer.apple.com/documentation/applenewsapi/post-channels-_channelid_-articles)
+    public func createArticle(channelId: String, article: Data, metadata: CreateArticleMetadata? = nil, resources: [ArticleResource] = []) async -> APIResult<ArticleResponse> {
+        var form = MultipartFormData()
+
+        if let metadata {
+            do {
+                try form.appendJSON(name: "metadata", value: DataWrapper(data: metadata))
+            } catch {
+                return APIResult.failure(APIFailure(statusCode: nil, rawApiError: nil, apiError: nil, errorMessage: nil, errors: [], causedBy: error, headers: [:]))
+            }
+        }
+
+        form.append(name: "article.json", fileName: "article.json", contentType: "application/json", data: article)
+        form.append(resources)
+        return await makeRequestWithResponseBody(path: "/channels/\(channelId)/articles", method: .POST, queryParameters: [:], body: form.encoded(), contentType: form.contentType)
+    }
+
     ///Read article information
     ///
     ///- Parameter articleId: The article identifier
     ///- Returns: Article information or error
-    ///[Read Article Information](https://developer.apple.com/documentation/apple_news/read_article_information)
-    public func readArticle(articleId: String) async -> APIResult<ArticleResponse> {
+    ///[Read Article Information](https://developer.apple.com/documentation/applenewsapi/get-articles-_articleid_)
+    public func readArticleInformation(articleId: String) async -> APIResult<ArticleResponse> {
         let request: String? = nil
-        return await makeRequestWithResponseBody(path: "/articles/" + articleId, method: .GET, queryParameters: [:], body: request)
+
+        return await makeRequestWithResponseBody(path: "/articles/\(articleId)", method: .GET, queryParameters: [:], body: request)
     }
-    
+
     ///Update an article
     ///
-    ///- Parameter articleId: The article identifier
-    ///- Parameter revision: The current revision token
-    ///- Parameter article: The updated article data
+    ///- Parameters:
+    ///  - articleId: The article identifier
+    ///  - metadata: The metadata of the article, including the current revision token
+    ///  - article: The updated Apple News Format document of the article, sent as `article.json`, or `nil` to keep the current document
+    ///  - resources: The new or changed files the document references with `bundle://` URLs, such as images and fonts
     ///- Returns: The updated article information or error
-    ///[Update an Article](https://developer.apple.com/documentation/apple_news/update_an_article)
-    public func updateArticle(articleId: String, revision: String, article: Data) async -> APIResult<ArticleResponse> {
-        var queryParams: [String: [String]] = [:]
-        queryParams["revision"] = [revision]
-        return await makeRequestWithResponseBody(path: "/articles/" + articleId, method: .POST, queryParameters: queryParams, body: article)
+    ///[Update an Article](https://developer.apple.com/documentation/applenewsapi/post-articles-_articleid_)
+    public func updateArticle(articleId: String, metadata: UpdateArticleMetadata, article: Data? = nil, resources: [ArticleResource] = []) async -> APIResult<ArticleResponse> {
+        var form = MultipartFormData()
+
+        do {
+            try form.appendJSON(name: "metadata", value: DataWrapper(data: metadata))
+        } catch {
+            return APIResult.failure(APIFailure(statusCode: nil, rawApiError: nil, apiError: nil, errorMessage: nil, errors: [], causedBy: error, headers: [:]))
+        }
+
+        if let article {
+            form.append(name: "article.json", fileName: "article.json", contentType: "application/json", data: article)
+        }
+
+        form.append(resources)
+        return await makeRequestWithResponseBody(path: "/articles/\(articleId)", method: .POST, queryParameters: [:], body: form.encoded(), contentType: form.contentType)
     }
-    
+
     ///Delete an article
     ///
     ///- Parameter articleId: The article identifier
     ///- Returns: Success or error
-    ///[Delete an Article](https://developer.apple.com/documentation/apple_news/delete_an_article)
+    ///[Delete an Article](https://developer.apple.com/documentation/applenewsapi/delete-articles-_articleid_)
     public func deleteArticle(articleId: String) async -> APIResult<Void> {
         let request: String? = nil
-        return await makeRequestWithoutResponseBody(path: "/articles/" + articleId, method: .DELETE, queryParameters: [:], body: request)
+
+        return await makeRequestWithoutResponseBody(path: "/articles/\(articleId)", method: .DELETE, queryParameters: [:], body: request)
     }
-    
+
     ///Search for articles in a channel
     ///
-    ///- Parameter channelId: The channel identifier
-    ///- Parameter fromDate: Optional start date for the search
-    ///- Parameter toDate: Optional end date for the search
+    ///- Parameters:
+    ///  - channelId: The channel identifier
+    ///  - fromDate: Only return articles created after this date
+    ///  - toDate: Only return articles created before this date
+    ///  - pageSize: The number of articles to return on each page, from 1 to 100
+    ///  - pageToken: The ``SearchMeta/nextPageToken`` of the previous page, to get the next page
+    ///  - sortDirection: Whether to return the oldest or the newest articles first
     ///- Returns: List of articles or error
-    ///[Search for Articles](https://developer.apple.com/documentation/apple_news/search_for_articles)
-    public func searchArticles(channelId: String, fromDate: Date? = nil, toDate: Date? = nil) async -> APIResult<SearchResponse> {
+    ///[Search Articles in a Channel](https://developer.apple.com/documentation/applenewsapi/get-channels-_channelid_-articles)
+    public func searchArticlesInChannel(
+        channelId: String, fromDate: Date? = nil, toDate: Date? = nil, pageSize: Int? = nil, pageToken: String? = nil, sortDirection: SortDirection? = nil
+    ) async -> APIResult<SearchResponse> {
+        let queryParams = makeSearchQueryParameters(fromDate: fromDate, toDate: toDate, pageSize: pageSize, pageToken: pageToken, sortDirection: sortDirection)
         let request: String? = nil
-        var queryParams: [String: [String]] = [:]
-        
-        if let from = fromDate {
-            let dateFormatter = ISO8601DateFormatter()
-            queryParams["fromDate"] = [dateFormatter.string(from: from)]
-        }
-        
-        if let to = toDate {
-            let dateFormatter = ISO8601DateFormatter()
-            queryParams["toDate"] = [dateFormatter.string(from: to)]
-        }
-        
-        return await makeRequestWithResponseBody(path: "/channels/" + channelId + "/articles", method: .GET, queryParameters: queryParams, body: request)
+
+        return await makeRequestWithResponseBody(path: "/channels/\(channelId)/articles", method: .GET, queryParameters: queryParams, body: request)
     }
-    
+
+    ///Search for articles in a section
+    ///
+    ///- Parameters:
+    ///  - sectionId: The section identifier
+    ///  - fromDate: Only return articles created after this date
+    ///  - toDate: Only return articles created before this date
+    ///  - pageSize: The number of articles to return on each page, from 1 to 100
+    ///  - pageToken: The ``SearchMeta/nextPageToken`` of the previous page, to get the next page
+    ///  - sortDirection: Whether to return the oldest or the newest articles first
+    ///- Returns: List of articles or error
+    ///[Search Articles in a Section](https://developer.apple.com/documentation/applenewsapi/get-sections-_sectionid_-articles)
+    public func searchArticlesInSection(
+        sectionId: String, fromDate: Date? = nil, toDate: Date? = nil, pageSize: Int? = nil, pageToken: String? = nil, sortDirection: SortDirection? = nil
+    ) async -> APIResult<SearchResponse> {
+        let queryParams = makeSearchQueryParameters(fromDate: fromDate, toDate: toDate, pageSize: pageSize, pageToken: pageToken, sortDirection: sortDirection)
+        let request: String? = nil
+
+        return await makeRequestWithResponseBody(path: "/sections/\(sectionId)/articles", method: .GET, queryParameters: queryParams, body: request)
+    }
+
     ///Read section information
     ///
     ///- Parameter sectionId: The section identifier
     ///- Returns: Section information or error
-    ///[Read Section Information](https://developer.apple.com/documentation/apple_news/read_section_information)
-    public func readSection(sectionId: String) async -> APIResult<SectionResponse> {
+    ///[Read Section Information](https://developer.apple.com/documentation/applenewsapi/get-sections-_sectionid_)
+    public func readSectionInformation(sectionId: String) async -> APIResult<SectionResponse> {
         let request: String? = nil
-        return await makeRequestWithResponseBody(path: "/sections/" + sectionId, method: .GET, queryParameters: [:], body: request)
+
+        return await makeRequestWithResponseBody(path: "/sections/\(sectionId)", method: .GET, queryParameters: [:], body: request)
     }
-    
+
     ///List sections in a channel
     ///
     ///- Parameter channelId: The channel identifier
     ///- Returns: List of sections or error
-    ///[List Sections](https://developer.apple.com/documentation/apple_news/list_sections)
-    public func listSections(channelId: String) async -> APIResult<SectionListResponse> {
+    ///[List All Sections](https://developer.apple.com/documentation/applenewsapi/get-channels-_channelid_-sections)
+    public func listAllSections(channelId: String) async -> APIResult<SectionListResponse> {
         let request: String? = nil
-        return await makeRequestWithResponseBody(path: "/channels/" + channelId + "/sections", method: .GET, queryParameters: [:], body: request)
+
+        return await makeRequestWithResponseBody(path: "/channels/\(channelId)/sections", method: .GET, queryParameters: [:], body: request)
     }
-    
-    ///Promote an article to a section
+
+    ///Set the list of promoted articles for a section
     ///
-    ///- Parameter articleId: The article identifier
-    ///- Parameter sectionId: The section identifier to promote to
-    ///- Returns: Success or error
-    ///[Promote an Article](https://developer.apple.com/documentation/apple_news/promote_an_article)
-    public func promoteArticle(articleId: String, sectionId: String) async -> APIResult<Void> {
-        struct PromoteRequest: Encodable {
-            let sectionId: String
-        }
-        let body = PromoteRequest(sectionId: sectionId)
-        return await makeRequestWithoutResponseBody(path: "/articles/" + articleId + "/promote", method: .POST, queryParameters: [:], body: body)
+    ///The list replaces any previous list of promoted articles for the section. Send an empty list to remove them.
+    ///
+    ///- Parameters:
+    ///  - sectionId: The section identifier
+    ///  - promoteArticleRequest: The identifiers of the articles to promote, up to six
+    ///- Returns: The URLs of the promoted articles or error
+    ///[Promote Articles in a Section](https://developer.apple.com/documentation/applenewsapi/post-sections-_sectionid_-promotedarticles)
+    public func promoteArticlesInSection(sectionId: String, promoteArticleRequest: PromoteArticleRequest) async -> APIResult<PromoteArticleResponse> {
+        await makeRequestWithResponseBody(
+            path: "/sections/\(sectionId)/promotedArticles", method: .POST, queryParameters: [:], body: DataWrapper(data: promoteArticleRequest))
     }
-    
-    private struct APIFetchError: Swift.Error {}
-}
 
-public enum APIResult<T: Sendable>: Sendable {
-    case success(response: T)
-    case failure(statusCode: Int?, rawApiError: Int64?, apiError: APIError?, errorMessage: String?, causedBy: Swift.Error?)
-}
-
-public enum APIError: Int64, Hashable, Sendable {
-    ///An error that indicates an invalid request.
-    case generalBadRequest = 4000000
-
-    ///An error that indicates authentication failed.
-    case authenticationFailed = 4010000
-
-    ///An error that indicates insufficient permissions.
-    case forbidden = 4030000
-
-    ///An error that indicates the resource was not found.
-    case notFound = 4040000
-
-    ///An error that indicates a conflict with the current state.
-    case conflict = 4090000
-
-    ///An error that indicates the request entity is too large.
-    case requestEntityTooLarge = 4130000
-
-    ///An error that indicates too many requests.
-    case rateLimitExceeded = 4290000
-
-    ///An error that indicates a general internal error.
-    case generalInternal = 5000000
-
-    ///An error response that indicates an unknown error occurred, but you can try again.
-    case generalInternalRetryable = 5000001
-}
-
-internal struct ErrorPayload: Decodable {
-    let errorCode: Int64?
-    let errorMessage: String?
-    
-    enum CodingKeys: String, CodingKey {
-        case errorCode = "code"
-        case errorMessage = "message"
+    // Carries the response headers out of a request whose response body couldn't be read.
+    private struct APIFetchError: Swift.Error {
+        let headers: [String: [String]]
     }
-}
-
-internal func getJsonEncoder() -> JSONEncoder {
-    let encoder = JSONEncoder()
-    encoder.dateEncodingStrategy = .iso8601
-    return encoder
-}
-
-internal func getJsonDecoder() -> JSONDecoder {
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .iso8601
-    return decoder
 }
