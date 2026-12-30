@@ -5,7 +5,6 @@ The Swift server library for the [Apple News API](https://developer.apple.com/do
 1. [Installation](#installation)
 2. [Documentation](#documentation)
 3. [Usage](#usage)
-4. [Support](#support)
 
 ## Installation
 
@@ -86,14 +85,6 @@ if case .success(let response) = await client.listAllSections(channelId: channel
     }
 }
 ```
-
-## Support
-
-Please see [CONTRIBUTING.md](CONTRIBUTING.md) for how to report bugs and suggest improvements.
-
-## License
-
-This project is licensed under the MIT License. See [LICENSE.txt](LICENSE.txt).
 
 ---
 
